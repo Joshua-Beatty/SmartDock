@@ -256,7 +256,13 @@ final class DockController: NSObject {
             for axWin in axWindows {
                 // Some apps (iWork...) report real windows as AXDialog, especially when minimized.
                 let subrole = attr(axWin, kAXSubroleAttribute) as? String
-                guard subrole == kAXStandardWindowSubrole || subrole == kAXDialogSubrole else { continue }
+                let title = attr(axWin, kAXTitleAttribute) as? String ?? ""
+                // Wine windows that draw their own chrome (Steam, most launchers) are
+                // borderless NSWindows, which AX reports as AXUnknown. Accept those only
+                // for bundle-less processes and only when titled, so other apps' untitled
+                // overlays/tooltips with the same subrole stay out of the bar.
+                let wineWindow = subrole == kAXUnknownSubrole && app.bundleIdentifier == nil && !title.isEmpty
+                guard subrole == kAXStandardWindowSubrole || subrole == kAXDialogSubrole || wineWindow else { continue }
                 let isMinimized = attr(axWin, kAXMinimizedAttribute) as? Bool == true
 
                 // Minimized windows keep their last frame (or report none) — default them to screen 0.
@@ -281,14 +287,13 @@ final class DockController: NSObject {
                         fullscreenAX.append((app.processIdentifier, f))
                     }
                 }
-                let title = attr(axWin, kAXTitleAttribute) as? String ?? ""
-                let appName = app.localizedName ?? "Unknown"
+                let appName = app.displayName
                 let info = WindowInfo(
                     axWindow: axWin,
                     pid: app.processIdentifier,
                     appName: appName,
                     title: title.isEmpty ? appName : title,
-                    icon: app.icon ?? NSImage(),
+                    icon: app.displayIcon,
                     isMinimized: isMinimized)
                 windowsByScreen[screenIdx, default: []].append(info)
                 allWindows.append(info)
@@ -362,19 +367,21 @@ final class DockController: NSObject {
         var head: [WindowInfo] = []
         var tail = arranged
         for (i, p) in pinned.enumerated() {
-            let running = apps.first { $0.bundleIdentifier == p.bundleID }
-            if let r = running {
-                let group = tail.filter { $0.pid == r.processIdentifier }
-                if !group.isEmpty {
-                    head += group.map { var w = $0; w.isPinned = true; return w }
-                    tail.removeAll { $0.pid == r.processIdentifier }
-                    continue
-                }
+            // A wrapper's windows can be spread over several bundle-less processes
+            // that all resolve to the same host app, so match a set of pids.
+            let matches = apps.filter { $0.effectiveBundleID == p.bundleID }
+            let running = matches.first
+            let pids = Set(matches.map(\.processIdentifier))
+            let group = tail.filter { pids.contains($0.pid) }
+            if !group.isEmpty {
+                head += group.map { var w = $0; w.isPinned = true; return w }
+                tail.removeAll { pids.contains($0.pid) }
+                continue
             }
             head.append(WindowInfo(axWindow: nil,
                                    pid: running?.processIdentifier ?? pid_t(-(i + 2)),
                                    appName: p.name, title: p.name,
-                                   icon: running?.icon ?? p.icon,
+                                   icon: running?.displayIcon ?? p.icon,
                                    isMinimized: false, bundleID: p.bundleID, isPinned: true))
         }
         return head + tail

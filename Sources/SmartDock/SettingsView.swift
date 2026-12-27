@@ -356,14 +356,16 @@ private struct PinnedTable: View {
     @Binding var pinned: [PinnedApp]
 
     private var candidates: [PinnedApp] {
-        NSWorkspace.shared.runningApplications
-            .filter { $0.activationPolicy == .regular }
-            .compactMap { app in
-                guard let bid = app.bundleIdentifier, let name = app.localizedName else { return nil }
-                return PinnedApp(bundleID: bid, name: name)
-            }
-            .filter { c in !pinned.contains(where: { $0.bundleID == c.bundleID }) }
-            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        var out: [PinnedApp] = []
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+            // effectiveBundleID so a running Wine wrapper is pinnable as its host app;
+            // its several wine processes collapse into one entry.
+            guard let bid = app.effectiveBundleID,
+                  !pinned.contains(where: { $0.bundleID == bid }),
+                  !out.contains(where: { $0.bundleID == bid }) else { continue }
+            out.append(PinnedApp(bundleID: bid, name: app.displayName))
+        }
+        return out.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
     var body: some View {
